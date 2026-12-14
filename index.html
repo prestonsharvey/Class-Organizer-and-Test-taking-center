@@ -283,8 +283,8 @@ function parseImportText(raw){
 /* ---------------------------- storage ---------------------------- */
 const KEY='studyhub.v1';
 const PALETTE=['#4f7cff','#1f9d63','#d98b1a','#d64545','#8a5cf6','#0ea5b7','#e0559a','#6b7280'];
-function defaults(){return{v:1,settings:{title:'StudyHub',accent:'#4f7cff',theme:'auto',newPerDay:20,maxReviews:200,startEase:2.5,examDate:''},classes:[],lectures:[],banks:[],questions:[],tests:[],stats:{days:{}},meta:{}};}
-function migrate(d){const b=defaults();d.settings=Object.assign(b.settings,d.settings||{});for(const k of['classes','lectures','banks','questions','tests'])d[k]=d[k]||[];d.stats=d.stats||{days:{}};d.stats.days=d.stats.days||{};d.meta=d.meta||{};return d;}
+function defaults(){return{v:1,settings:{title:'StudyHub',accent:'#4f7cff',theme:'auto',newPerDay:20,maxReviews:200,startEase:2.5,examDate:''},classes:[],groups:[],lectures:[],banks:[],questions:[],tests:[],stats:{days:{}},meta:{}};}
+function migrate(d){const b=defaults();d.settings=Object.assign(b.settings,d.settings||{});for(const k of['classes','groups','lectures','banks','questions','tests'])d[k]=d[k]||[];d.stats=d.stats||{days:{}};d.stats.days=d.stats.days||{};d.meta=d.meta||{};return d;}
 function loadDb(){
   let raw=null;
   try{raw=localStorage.getItem(KEY);if(raw)return migrate(JSON.parse(raw));}
@@ -342,13 +342,18 @@ function formModal(o){
   const inputs={};const body=h('div');
   for(const f of o.fields){
     let el;
+    if(f.type==='checks'){
+      const box=h('div',{class:'field'},h('span',{class:'lbl'},f.label),f.options.length?f.options.map(op=>h('label',{class:'row',style:{marginBottom:'6px',cursor:'pointer'}},h('input',{type:'checkbox',value:op.value,checked:(f.value||[]).includes(op.value)}),h('span',null,op.label))):h('span',{class:'hint'},f.empty||'None yet.'),!!(f.hint&&f.options.length)&&h('span',{class:'hint'},f.hint));
+      box.getValue=()=>Array.from(box.querySelectorAll('input:checked')).map(i=>i.value);
+      inputs[f.key]=box;body.append(box);continue;
+    }
     if(f.type==='textarea')el=h('textarea',{rows:f.rows||4,value:f.value||'',placeholder:f.placeholder||''});
     else if(f.type==='select')el=h('select',null,f.options.map(op=>h('option',{value:op.value,selected:op.value===f.value},op.label)));
     else el=h('input',{type:f.type||'text',value:f.value==null?'':f.value,placeholder:f.placeholder||''});
     inputs[f.key]=el;body.append(field(f.label,el,f.hint));
   }
   let close;
-  const go_=()=>{const v={};for(const k in inputs)v[k]=inputs[k].value;if(o.onSave(v)!==false)close();};
+  const go_=()=>{const v={};for(const k in inputs)v[k]=inputs[k].getValue?inputs[k].getValue():inputs[k].value;if(o.onSave(v)!==false)close();};
   body.append(h('div',{class:'row spread'},h('div',{class:'row'},o.extra||null),h('div',{class:'row'},btn('Cancel',()=>close(),'ghost'),btn(o.saveLabel||'Save',go_,'primary'))));
   close=openModal(o.title,body);
   const first=body.querySelector('input,textarea,select');if(first)first.focus();
@@ -362,7 +367,9 @@ function empty(msg,...actions){return h('div',{class:'card empty'},h('div',null,
 
 /* ---------------------------- data access ---------------------------- */
 const byId=(arr,id)=>arr.find(x=>x.id===id);
-const cls=id=>byId(db.classes,id),lec=id=>byId(db.lectures,id),bank=id=>byId(db.banks,id);
+const cls=id=>byId(db.classes,id),lec=id=>byId(db.lectures,id),bank=id=>byId(db.banks,id),grp=id=>byId(db.groups,id);
+function classGroups(c){return(c.groupIds||[]).map(grp).filter(Boolean);}
+function classesIn(g){return db.classes.filter(c=>(c.groupIds||[]).includes(g.id));}
 const nextColor=()=>PALETTE[db.classes.length%PALETTE.length];
 function today(){const k=dayKey();return db.stats.days[k]||(db.stats.days[k]={reviews:0,newSeen:0,correct:0});}
 function qClassId(q){const b=bank(q.bankId);return b?b.classId:null;}
@@ -371,12 +378,14 @@ function questionsIn(sc){
     case'class':return db.questions.filter(q=>qClassId(q)===sc.id);
     case'lecture':return db.questions.filter(q=>q.lectureId===sc.id);
     case'bank':return db.questions.filter(q=>q.bankId===sc.id);
+    case'group':{const ids=new Set(db.classes.filter(c=>(c.groupIds||[]).includes(sc.id)).map(c=>c.id));return db.questions.filter(q=>ids.has(qClassId(q)));}
     default:return db.questions.slice();
   }
 }
 function counts(qs){const end=endOfToday();let n=0,d=0,m=0;for(const q of qs){const s=q.srs;if(s.due===null)n++;else{if(s.due<=end)d++;if(s.interval>=21)m++;}}return{total:qs.length,new:n,due:d,mature:m};}
 function parseScope(s){const p=String(s).split(':');return p.length<2||p[0]==='all'?{kind:'all'}:{kind:p[0],id:p.slice(1).join(':')};}
 function scopeName(sc){
+  if(sc.kind==='group')return'Folder: '+(grp(sc.id)?.name||'?');
   if(sc.kind==='class')return cls(sc.id)?.name||'?';
   if(sc.kind==='lecture'){const l=lec(sc.id);return l?(cls(l.classId)?.name+' › '+l.title):'?';}
   if(sc.kind==='bank'){const b=bank(sc.id);return b?(cls(b.classId)?.name+' › '+b.name):'?';}
@@ -386,6 +395,7 @@ function scopeSelect(value,onchange){
   const sel=h('select',{onchange:()=>onchange(sel.value)});
   sel.append(h('option',{value:'all',selected:value==='all'},'Everything'));
   const og=(label,items)=>{if(items.length)sel.append(h('optgroup',{label},items.map(([v,t])=>h('option',{value:v,selected:v===value},t))));};
+  og('Folders',db.groups.map(g=>['group:'+g.id,'Folder: '+g.name]));
   og('Classes',db.classes.map(c=>['class:'+c.id,c.name]));
   og('Lectures',db.lectures.map(l=>['lecture:'+l.id,scopeName({kind:'lecture',id:l.id})]));
   og('Question banks',db.banks.map(b=>['bank:'+b.id,scopeName({kind:'bank',id:b.id})]));
@@ -586,25 +596,50 @@ function viewDashboard(){
     const rows=db.classes.map(cl=>{const k=counts(questionsIn({kind:'class',id:cl.id}));return h('tr',null,h('td',null,h('a',{href:'#/class/'+cl.id,style:{color:'inherit',fontWeight:'600',textDecoration:'none'}},h('span',{class:'dot',style:{background:cl.color,display:'inline-block',marginRight:'8px'}}),cl.name)),h('td',null,k.total),h('td',null,k.new),h('td',null,k.due?pill(k.due,'due'):0),h('td',null,k.total?Math.round(100*k.mature/k.total)+'%':'—'),h('td',null,btn('Review',()=>startReview({kind:'class',id:cl.id},0),'sm')));});
     root.append(h('div',{class:'card'},h('h2',null,'Classes'),h('table',null,h('thead',null,h('tr',null,['Class','Questions','New','Due','Mastered',''].map(t=>h('th',null,t)))),h('tbody',null,rows)),h('div',{class:'hint'},'Mastered = questions with a review interval of 21+ days.')));
   }
+  if(db.groups.length){
+    const grows=db.groups.map(g=>{const k=counts(questionsIn({kind:'group',id:g.id}));return h('tr',null,h('td',null,h('a',{href:'#/library',style:{color:'inherit',fontWeight:'600',textDecoration:'none'}},'📁 '+g.name)),h('td',null,classesIn(g).length),h('td',null,k.total),h('td',null,k.due?pill(k.due,'due'):0),h('td',null,k.total?btn('Review',()=>startReview({kind:'group',id:g.id},0),'sm'):null));});
+    root.append(h('div',{class:'card'},h('h2',null,'Folders'),h('table',null,h('thead',null,h('tr',null,['Folder','Classes','Questions','Due',''].map(t=>h('th',null,t)))),h('tbody',null,grows))));
+  }
   if(db.tests.length)root.append(h('div',{class:'card'},h('h2',null,'Recent tests'),h('div',{class:'list'},db.tests.slice(0,5).map(testRow))));
   return root;
 }
 function testRow(t){const pct=t.total?Math.round(100*t.correct/t.total):0;return h('a',{class:'item',href:'#/results/'+t.id},h('div',{class:'grow'},h('div',{class:'trunc'},t.label),h('div',{class:'muted small'},fmtDate(t.date)+' · '+t.mode)),h('strong',{class:pct>=70?'good':pct<50?'bad-t':''},t.correct+'/'+t.total+' · '+pct+'%'));}
 
 /* ---------------------------- library ---------------------------- */
+function folderField(sel){return{key:'groupIds',label:'Folders',type:'checks',options:db.groups.map(g=>({value:g.id,label:g.name})),value:sel,empty:'No folders yet — create one with “+ New folder” in the Library.',hint:'Optional. A class can be in several folders (for example a quarter and a board exam).'};}
 function addClass(){
-  formModal({title:'Add class',fields:[{key:'name',label:'Class name',placeholder:'e.g. Pharmacology'},{key:'color',label:'Color',type:'color',value:nextColor()}],onSave:v=>{
+  formModal({title:'Add class',fields:[{key:'name',label:'Class name',placeholder:'e.g. Pharmacology'},{key:'color',label:'Color',type:'color',value:nextColor()},folderField([])],onSave:v=>{
     if(!v.name.trim()){toast('Give the class a name.');return false;}
-    const c={id:uid(),name:v.name.trim(),color:v.color,created:Date.now()};db.classes.push(c);save();go('class/'+c.id);}});
+    const c={id:uid(),name:v.name.trim(),color:v.color,groupIds:v.groupIds,created:Date.now()};db.classes.push(c);save();go('class/'+c.id);}});
+}
+function classCard(c){
+  const k=counts(questionsIn({kind:'class',id:c.id})),nl=db.lectures.filter(l=>l.classId===c.id).length;
+  return h('a',{class:'card',href:'#/class/'+c.id,style:{borderTop:'4px solid '+c.color,textDecoration:'none',color:'inherit'}},h('h3',null,c.name),h('div',{class:'muted small'},nl+' lectures · '+k.total+' questions'),h('div',{class:'row',style:{marginTop:'8px'}},k.due?pill(k.due+' due','due'):null,k.new?pill(k.new+' new','new'):null));
+}
+function addGroup(){
+  formModal({title:'New folder',fields:[{key:'name',label:'Folder name',placeholder:'e.g. Fall 2026 quarter, COMLEX Level 1'}],onSave:v=>{
+    if(!v.name.trim()){toast('Give the folder a name.');return false;}
+    db.groups.push({id:uid(),name:v.name.trim(),created:Date.now()});save();refresh();}});
+}
+function editGroup(g){
+  formModal({title:'Edit folder',fields:[{key:'name',label:'Folder name',value:g.name}],onSave:v=>{if(!v.name.trim())return false;g.name=v.name.trim();save();refresh();},extra:btn('Delete folder',()=>{
+    if(!confirm('Delete the folder "'+g.name+'"? Your classes, lectures and questions are kept — they just leave this folder.'))return;
+    db.classes.forEach(c=>{c.groupIds=(c.groupIds||[]).filter(x=>x!==g.id);});db.groups=db.groups.filter(x=>x.id!==g.id);
+    document.querySelector('.modal-back')?.remove();save();refresh();},'bad sm')});
 }
 function viewLibrary(){
   const root=h('div',{class:'stack'});
-  root.append(h('div',{class:'row spread'},h('h1',null,'Library'),btn('+ Add class',addClass,'primary')));
-  if(!db.classes.length){root.append(empty('No classes yet.',btn('Add a class',addClass,'primary')));return root;}
-  root.append(h('div',{class:'grid'},db.classes.map(c=>{
-    const k=counts(questionsIn({kind:'class',id:c.id})),nl=db.lectures.filter(l=>l.classId===c.id).length;
-    return h('a',{class:'card',href:'#/class/'+c.id,style:{borderTop:'4px solid '+c.color,textDecoration:'none',color:'inherit'}},h('h3',null,c.name),h('div',{class:'muted small'},nl+' lectures · '+k.total+' questions'),h('div',{class:'row',style:{marginTop:'8px'}},k.due?pill(k.due+' due','due'):null,k.new?pill(k.new+' new','new'):null));
-  })));
+  root.append(h('div',{class:'row spread'},h('h1',null,'Library'),h('div',{class:'row'},btn('+ New folder',addGroup),btn('+ Add class',addClass,'primary'))));
+  if(!db.classes.length&&!db.groups.length){root.append(empty('No classes yet.',btn('Add a class',addClass,'primary')));return root;}
+  for(const g of db.groups){
+    const cs=classesIn(g),k=counts(questionsIn({kind:'group',id:g.id}));
+    root.append(h('div',{class:'stack'},
+      h('div',{class:'row spread'},h('div',{class:'row'},h('h2',{style:{margin:'0'}},'📁 '+g.name),pill(cs.length+' class'+(cs.length===1?'':'es'),'gray'),k.due?pill(k.due+' due','due'):null),
+        h('div',{class:'row'},k.total?btn('Review',()=>startReview({kind:'group',id:g.id},0),'sm primary'):null,k.total?btn('Test',()=>{ts.scope='group:'+g.id;go('test');},'sm'):null,btn('Rename / delete',()=>editGroup(g),'sm ghost'))),
+      cs.length?h('div',{class:'grid'},cs.map(classCard)):h('div',{class:'muted small'},'No classes in this folder yet — open a class, click Edit, and tick this folder.')));
+  }
+  const loose=db.classes.filter(c=>!classGroups(c).length);
+  if(loose.length)root.append(h('div',{class:'stack'},db.groups.length?h('h2',{style:{margin:'0'}},'Not in a folder'):null,h('div',{class:'grid'},loose.map(classCard))));
   return root;
 }
 function crumbs(...parts){const out=[];parts.forEach((p,i)=>{if(i)out.push(' › ');out.push(p.href?h('a',{href:p.href},p.label):p.label);});return h('div',{class:'muted small'},out);}
@@ -614,7 +649,7 @@ function viewClass(id){
   root.append(crumbs({label:'Library',href:'#/library'},{label:c.name}));
   root.append(h('div',{class:'row spread'},h('div',{class:'row'},h('span',{class:'dot',style:{background:c.color,width:'16px',height:'16px'}}),h('h1',null,c.name)),h('div',{class:'row'},
     btn('Review',()=>startReview({kind:'class',id},0),'primary'),btn('Test',()=>{ts.scope='class:'+id;go('test');}),btn('Import',()=>goImport({classId:id})),
-    btn('Edit',()=>formModal({title:'Edit class',fields:[{key:'name',label:'Class name',value:c.name},{key:'color',label:'Color',type:'color',value:c.color}],onSave:v=>{if(!v.name.trim())return false;c.name=v.name.trim();c.color=v.color;save();refresh();},extra:btn('Delete class',()=>{
+    btn('Edit',()=>formModal({title:'Edit class',fields:[{key:'name',label:'Class name',value:c.name},{key:'color',label:'Color',type:'color',value:c.color},folderField(c.groupIds||[])],onSave:v=>{if(!v.name.trim())return false;c.name=v.name.trim();c.color=v.color;c.groupIds=v.groupIds;save();refresh();},extra:btn('Delete class',()=>{
       const nq=questionsIn({kind:'class',id}).length;
       if(!confirm('Delete "'+c.name+'" with its lectures, question banks and '+nq+' questions? This cannot be undone.'))return;
       purgeFiles(db.lectures.filter(l=>l.classId===id).map(l=>l.id));
@@ -622,6 +657,7 @@ function viewClass(id){
       db.questions=db.questions.filter(q=>!bids.includes(q.bankId));db.banks=db.banks.filter(b=>b.classId!==id);db.lectures=db.lectures.filter(l=>l.classId!==id);db.classes=db.classes.filter(x=>x.id!==id);
       document.querySelector('.modal-back')?.remove();save();go('library');},'bad sm')}),'ghost'))));
   root.append(h('div',{class:'row'},pill(k.total+' questions'),k.due?pill(k.due+' due','due'):null,k.new?pill(k.new+' new','new'):null));
+  if(classGroups(c).length)root.append(h('div',{class:'row'},h('span',{class:'muted small'},'Folders:'),classGroups(c).map(g=>pill('📁 '+g.name,'gray'))));
   // lectures
   const lects=db.lectures.filter(l=>l.classId===id).sort(lectureSort);
   root.append(h('div',{class:'card'},h('div',{class:'row spread'},h('h2',null,'Lectures'),btn('+ Add lecture',()=>formModal({title:'Add lecture',fields:[{key:'title',label:'Title',placeholder:'e.g. Lecture 4 — Beta blockers'},{key:'date',label:'Date (optional)',type:'date'}],onSave:v=>{if(!v.title.trim())return false;const l={id:uid(),classId:id,title:v.title.trim(),date:v.date,notes:'',links:[],created:Date.now()};db.lectures.push(l);save();go('lecture/'+l.id);}}),'sm')),
